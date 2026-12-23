@@ -33,6 +33,11 @@ const wh = raw.webhook ?? {};
 const OPENAI_BASE_URL = 'https://api.openai.com/v1';
 const GOOGLE_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/';
 const GOOGLE_DEFAULT_MODEL = 'gemini-2.5-flash';
+const DEFAULT_SESSION_PROFILE_URL = 'https://api.minecraftservices.com/minecraft/profile';
+
+function urlRequiresApiKey(baseUrl) {
+  return !baseUrl || /api\.openai\.com|generativelanguage\.googleapis\.com/i.test(baseUrl);
+}
 
 function resolveAi() {
   const envGeminiKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
@@ -43,11 +48,13 @@ function resolveAi() {
 
   if (['google', 'gemini', 'google-ai', 'google-ai-studio', 'aistudio'].includes(provider)) {
     const model = !requestedModel || /^(gpt-|chatgpt-|o\d)/i.test(requestedModel) ? GOOGLE_DEFAULT_MODEL : requestedModel;
+    const baseUrl = process.env.AI_BASE_URL ?? GOOGLE_BASE_URL;
     return {
       provider: 'google',
-      baseUrl: process.env.AI_BASE_URL ?? GOOGLE_BASE_URL,
+      baseUrl,
       apiKey: envGeminiKey ?? envOpenAiKey ?? ai.apiKey ?? '',
       model,
+      requiresApiKey: urlRequiresApiKey(baseUrl),
     };
   }
 
@@ -61,6 +68,7 @@ function resolveAi() {
     baseUrl,
     apiKey: envOpenAiKey ?? ai.apiKey ?? '',
     model: model || 'gpt-4o-mini',
+    requiresApiKey: urlRequiresApiKey(baseUrl),
   };
 }
 
@@ -78,7 +86,8 @@ export const config = {
     url: process.env.WEBHOOK_URL ?? wh.url ?? '',
     username: wh.username ?? 'MCPVP AdBot',
     avatarUrl: wh.avatarUrl ?? '',
-    footer: wh.footer ?? 'MCPVP AdBot',
+    footer: wh.footer ?? wh.username ?? 'MCPVP AdBot',
+    timeoutSeconds: num(wh.timeoutSeconds, 10, 1),
     events: {
       minecraftOnline: true,
       minecraftOffline: true,
@@ -102,6 +111,8 @@ export const config = {
     session: mc.session ?? null,
     sessionFile: process.env.MC_SESSION_FILE ?? mc.sessionFile ?? '',
     ssid: process.env.MC_SSID ?? mc.ssid ?? '',
+    sessionProfileUrl: process.env.MC_SESSION_PROFILE_URL ?? mc.sessionProfileUrl ?? DEFAULT_SESSION_PROFILE_URL,
+    sessionProfileTimeoutSeconds: num(mc.sessionProfileTimeoutSeconds, 10, 1),
     adMessage: mc.adMessage ?? '',
     adIntervalSeconds: num(mc.adIntervalSeconds, 120, 5),
     adInitialDelaySeconds: num(mc.adInitialDelaySeconds, 5, 0),
@@ -109,8 +120,11 @@ export const config = {
     replySecond: mc.replySecond ?? '',
     whisperCommand: mc.whisperCommand || 'msg',
     replyCooldownSeconds: num(mc.replyCooldownSeconds, 3, 0),
+    replyDedupeSeconds: num(mc.replyDedupeSeconds, 3, 0),
+    checkTimeoutSeconds: num(mc.checkTimeoutSeconds, 65, 5),
     antiAfkSeconds: num(mc.antiAfkSeconds, 30, 0),
     reconnectDelaySeconds: num(mc.reconnectDelaySeconds, 10, 1),
+    useDefaultPrivatePatterns: mc.useDefaultPrivatePatterns ?? true,
     privateMessagePatterns: Array.isArray(mc.privateMessagePatterns) ? mc.privateMessagePatterns : [],
   },
   discord: {
@@ -124,6 +138,7 @@ export const config = {
       baseUrl: resolvedAi.baseUrl,
       apiKey: resolvedAi.apiKey,
       model: resolvedAi.model,
+      requiresApiKey: resolvedAi.requiresApiKey,
       systemPrompt:
         ai.systemPrompt ?? 'You are a friendly person chatting with people on Discord. Keep replies short and natural.',
       maxTokens: num(ai.maxTokens, 400, 1),

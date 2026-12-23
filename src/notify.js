@@ -32,7 +32,7 @@ export function createNotifier(config = {}, logger) {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout((config.timeoutSeconds ?? 10) * 1000),
       });
       if (!res.ok) {
         const body = await res.text().catch(() => '');

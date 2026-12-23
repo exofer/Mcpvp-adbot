@@ -11,6 +11,7 @@
     "username": "MCPVP AdBot",
     "avatarUrl": "",
     "footer": "MCPVP AdBot",
+    "timeoutSeconds": 10,
     "events": {
       "minecraftOnline": true,
       "minecraftOffline": true,
@@ -33,6 +34,8 @@
     "session": null,
     "sessionFile": "",
     "ssid": "",
+    "sessionProfileUrl": "https://api.minecraftservices.com/minecraft/profile",
+    "sessionProfileTimeoutSeconds": 10,
     "adMessage": "Join mcpvp.club for the best PvP action!",
     "adIntervalSeconds": 120,
     "adInitialDelaySeconds": 5,
@@ -40,8 +43,11 @@
     "replySecond": "I already told you once: join mcpvp.club for great PvP!",
     "whisperCommand": "msg",
     "replyCooldownSeconds": 3,
+    "replyDedupeSeconds": 3,
+    "checkTimeoutSeconds": 65,
     "antiAfkSeconds": 30,
     "reconnectDelaySeconds": 10,
+    "useDefaultPrivatePatterns": true,
     "privateMessagePatterns": []
   },
   "discord": {

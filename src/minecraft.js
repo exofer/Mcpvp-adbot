@@ -60,13 +60,13 @@ function normalizeSession(raw) {
   };
 }
 
-async function resolveSessionProfile(session, logger) {
+async function resolveSessionProfile(session, mc, logger) {
   if (session.selectedProfile.id && session.selectedProfile.name) return session;
 
   logger.info('mc', 'resolving session profile from Minecraft API');
-  const res = await fetch('https://api.minecraftservices.com/minecraft/profile', {
+  const res = await fetch(mc.sessionProfileUrl, {
     headers: { Authorization: `Bearer ${session.accessToken}` },
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(mc.sessionProfileTimeoutSeconds * 1000),
   });
   if (!res.ok) throw new Error(`profile lookup failed (HTTP ${res.status})`);
 
@@ -92,7 +92,7 @@ export function startMinecraftCore(config, logger, notifier = null) {
   const mc = config.minecraft;
   const notify = (event, payload) => notifier?.notify?.(event, payload);
   const patterns = [
-    ...DEFAULT_PATTERNS,
+    ...(mc.useDefaultPrivatePatterns ? DEFAULT_PATTERNS : []),
     ...mc.privateMessagePatterns.map((source) => {
       try {
         return new RegExp(source, 'i');
@@ -139,7 +139,7 @@ export function startMinecraftCore(config, logger, notifier = null) {
 
       const session = normalizeSession(raw);
       if (!session) throw new Error('session is configured but has no accessToken');
-      await resolveSessionProfile(session, logger);
+      await resolveSessionProfile(session, mc, logger);
       logger.info('mc', `session profile resolved: ${session.selectedProfile.name}`);
       return session;
     })();
@@ -166,8 +166,9 @@ export function startMinecraftCore(config, logger, notifier = null) {
     if (!message) return;
 
     const now = Date.now();
+    const dedupeWindow = mc.replyDedupeSeconds * 1000;
     for (const [key, at] of recent) {
-      if (now - at > 3000) recent.delete(key);
+      if (now - at > dedupeWindow) recent.delete(key);
     }
     const key = `${sender.toLowerCase()}\u0000${message}`;
     if (recent.has(key)) return;
@@ -261,7 +262,7 @@ export function startMinecraftCore(config, logger, notifier = null) {
       port: mc.port,
       username,
       auth: session ? createSessionAuth(session) : mc.auth,
-      checkTimeoutInterval: 65_000,
+      checkTimeoutInterval: mc.checkTimeoutSeconds * 1000,
       hideErrors: true,
     };
     if (mc.password && !session) options.password = mc.password;

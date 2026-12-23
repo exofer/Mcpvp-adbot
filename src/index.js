@@ -26,11 +26,10 @@ if (config.minecraft.enabled) {
 
 if (config.discord.enabled) {
   const { token, ai } = config.discord;
-  const needsKey = !ai.baseUrl || /api\.openai\.com|generativelanguage\.googleapis\.com/i.test(ai.baseUrl);
   if (isUnset(token)) {
     logger.warn('main', 'discord core skipped: set discord.token (or DISCORD_TOKEN)');
-  } else if (needsKey && isUnset(ai.apiKey)) {
-    logger.warn('main', 'discord core skipped: set discord.ai.apiKey (or AI_API_KEY)');
+  } else if (ai.requiresApiKey && isUnset(ai.apiKey)) {
+    logger.warn('main', 'discord core skipped: set discord.ai.apiKey (or AI_API_KEY / GEMINI_API_KEY)');
   } else {
     cores.push(startDiscordCore(config, logger, notifier));
   }

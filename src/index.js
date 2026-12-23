@@ -25,13 +25,17 @@ if (config.minecraft.enabled) {
 }
 
 if (config.discord.enabled) {
-  const { token, ai } = config.discord;
+  const { token, ai, respondToDms } = config.discord;
   if (isUnset(token)) {
     logger.warn('main', 'discord core skipped: set discord.token (or DISCORD_TOKEN)');
-  } else if (ai.requiresApiKey && isUnset(ai.apiKey)) {
+  } else if (respondToDms && ai.requiresApiKey && isUnset(ai.apiKey)) {
     logger.warn('main', 'discord core skipped: set discord.ai.apiKey (or AI_API_KEY / GEMINI_API_KEY)');
   } else {
-    cores.push(startDiscordCore(config, logger, notifier));
+    try {
+      cores.push(startDiscordCore(config, logger, notifier));
+    } catch (err) {
+      logger.error('main', `discord core failed to start: ${err.message}`);
+    }
   }
 } else {
   logger.info('main', 'discord core disabled');
@@ -39,10 +43,11 @@ if (config.discord.enabled) {
 
 if (cores.length === 0) {
   logger.error('main', 'no cores started; check your config');
+  await logger.close();
   process.exit(1);
 }
 
-logger.info('main', `started ${cores.length} core${cores.length === 1 ? '' : 's'}`);
+logger.info('main', `launched ${cores.length} core${cores.length === 1 ? '' : 's'}, awaiting connections`);
 
 let shuttingDown = false;
 
@@ -57,6 +62,8 @@ async function shutdown(signal) {
       logger.error('main', `stop error: ${err.message}`);
     }
   }
+  await notifier.close();
+  await logger.close();
   process.exit(0);
 }
 

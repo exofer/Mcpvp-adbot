@@ -1,5 +1,5 @@
 import { readFileSync, existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
 try {
   process.loadEnvFile();
@@ -74,6 +74,31 @@ function resolveAi() {
 
 const resolvedAi = resolveAi();
 
+function resolveSystemPrompt() {
+  const { systemPrompt, systemPromptFile } = ai;
+
+  if (systemPromptFile != null && typeof systemPromptFile !== 'string') {
+    throw new Error('discord.ai.systemPromptFile must be a file path string');
+  }
+  if (systemPromptFile) {
+    const promptPath = resolve(dirname(configPath), systemPromptFile);
+    try {
+      return readFileSync(promptPath, 'utf8');
+    } catch (err) {
+      throw new Error(`Failed to read discord.ai.systemPromptFile at ${promptPath}: ${err.message}`, { cause: err });
+    }
+  }
+
+  if (systemPrompt == null) {
+    return 'You are a friendly person chatting with people on Discord. Keep replies short and natural.';
+  }
+  if (typeof systemPrompt === 'string') return systemPrompt;
+  if (Array.isArray(systemPrompt) && systemPrompt.every((line) => typeof line === 'string')) {
+    return systemPrompt.join('\n');
+  }
+  throw new Error('discord.ai.systemPrompt must be a string or an array of strings');
+}
+
 export const config = {
   logging: {
     level: process.env.LOG_LEVEL ?? lg.level ?? 'info',
@@ -139,11 +164,13 @@ export const config = {
       apiKey: resolvedAi.apiKey,
       model: resolvedAi.model,
       requiresApiKey: resolvedAi.requiresApiKey,
-      systemPrompt:
-        ai.systemPrompt ?? 'You are a friendly person chatting with people on Discord. Keep replies short and natural.',
+      systemPrompt: resolveSystemPrompt(),
       maxTokens: num(ai.maxTokens, 400, 1),
       temperature: num(ai.temperature, 0.8, 0, 2),
       historyLimit: num(ai.historyLimit, 20, 0, 500),
+      maxInputCharacters: Math.floor(num(ai.maxInputCharacters, 0, 0)),
+      requestTimeoutSeconds: num(ai.requestTimeoutSeconds, 0, 0, 2147483),
+      maxConcurrentRequests: Math.floor(num(ai.maxConcurrentRequests, 0, 0)),
       fallbackReply: ai.fallbackReply ?? "Sorry, I can't reply right now. Try again in a moment.",
     },
   },

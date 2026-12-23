@@ -27,7 +27,7 @@ function chunkMessage(text, limit) {
 export function startDiscordCore(config, logger, notifier = null) {
   const dc = config.discord;
   const notify = (event, payload) => notifier?.notify?.(event, payload);
-  const ai = createAiClient(dc.ai);
+  const ai = dc.respondToDms ? createAiClient(dc.ai) : null;
   const client = new Client();
 
   const histories = new Map();
@@ -123,26 +123,31 @@ export function startDiscordCore(config, logger, notifier = null) {
     }
     if (!reply) return;
 
-    const limit = Math.floor(dc.ai.historyLimit);
-    if (!aiFailed && limit >= 2) {
-      history.push({ role: 'user', content }, { role: 'assistant', content: reply });
-      while (history.length > limit) history.splice(0, 2);
-      histories.set(user.id, history);
-    }
-
-    for (const chunk of chunkMessage(reply, MAX_MESSAGE_LENGTH)) {
+    const chunks = chunkMessage(reply, MAX_MESSAGE_LENGTH);
+    const deliveredChunks = [];
+    for (const chunk of chunks) {
       try {
         await message.channel.send(chunk);
+        deliveredChunks.push(chunk);
       } catch (err) {
         logger.error('discord', `failed to send DM to ${user.username}: ${err.message}`);
       }
     }
 
+    const fullyDelivered = deliveredChunks.length === chunks.length;
+    const deliveredReply = fullyDelivered ? reply : deliveredChunks.join('\n');
+    const limit = Math.floor(dc.ai.historyLimit);
+    if (!aiFailed && deliveredChunks.length && limit >= 2) {
+      history.push({ role: 'user', content }, { role: 'assistant', content: deliveredReply });
+      while (history.length > limit) history.splice(0, 2);
+      histories.set(user.id, history);
+    }
+
     notify('discordDm', {
       title: 'Discord DM',
       description: `**${user.username}**: ${content}`,
-      fields: [{ name: 'Reply', value: reply }],
-      color: aiFailed ? 'warning' : 'info',
+      fields: [{ name: 'Reply', value: deliveredReply || 'No reply delivered.' }],
+      color: aiFailed || !fullyDelivered ? 'warning' : 'info',
     });
   }
 
@@ -154,15 +159,19 @@ export function startDiscordCore(config, logger, notifier = null) {
     if (!(message.content ?? '').trim()) return;
 
     const userId = message.author.id;
-    const next = (userQueues.get(userId) ?? Promise.resolve()).then(() => handleMessage(message));
+    const next = (userQueues.get(userId) ?? Promise.resolve())
+      .then(() => handleMessage(message))
+      .catch((err) => {
+        logger.error('discord', `could not process DM from ${message.author.username}: ${err?.message ?? err}`);
+      })
+      .finally(() => {
+        if (userQueues.get(userId) === next) userQueues.delete(userId);
+      });
     userQueues.set(userId, next);
-    next.finally(() => {
-      if (userQueues.get(userId) === next) userQueues.delete(userId);
-    });
   });
 
   client.once('ready', () => {
-    logger.info('discord', `logged in as ${client.user.username} (${client.user.id})`);
+    logger.info('discord', `online: logged in as ${client.user.username} (${client.user.id})`);
     notify('discordOnline', {
       title: 'Discord self-bot online',
       description: `Logged in as **${client.user.username}**`,
@@ -175,6 +184,7 @@ export function startDiscordCore(config, logger, notifier = null) {
     }
   });
 
+  logger.info('discord', 'connecting to Discord');
   client.login(dc.token).catch((err) => {
     logger.error('discord', `login failed: ${err.message}`);
     notify('errors', {

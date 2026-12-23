@@ -142,7 +142,10 @@ export function startMinecraftCore(config, logger, notifier = null) {
       await resolveSessionProfile(session, mc, logger);
       logger.info('mc', `session profile resolved: ${session.selectedProfile.name}`);
       return session;
-    })();
+    })().catch((err) => {
+      sessionPromise = null;
+      throw err;
+    });
 
     return sessionPromise;
   }
@@ -160,7 +163,8 @@ export function startMinecraftCore(config, logger, notifier = null) {
 
   function handlePrivate(sender, text) {
     if (!sender || !bot) return;
-    if (sender === bot.username || sender === mc.username) return;
+    const senderKey = sender.toLowerCase();
+    if (senderKey === bot.username?.toLowerCase() || senderKey === mc.username?.toLowerCase()) return;
 
     const message = String(text ?? '').trim();
     if (!message) return;
@@ -170,20 +174,20 @@ export function startMinecraftCore(config, logger, notifier = null) {
     for (const [key, at] of recent) {
       if (now - at > dedupeWindow) recent.delete(key);
     }
-    const key = `${sender.toLowerCase()}\u0000${message}`;
+    const key = `${senderKey}\u0000${message}`;
     if (recent.has(key)) return;
     recent.set(key, now);
 
-    const last = lastReplyAt.get(sender) ?? 0;
+    const last = lastReplyAt.get(senderKey) ?? 0;
     if (now - last < mc.replyCooldownSeconds * 1000) return;
 
-    const count = (replyCounts.get(sender) ?? 0) + 1;
-    replyCounts.set(sender, count);
+    const count = (replyCounts.get(senderKey) ?? 0) + 1;
+    replyCounts.set(senderKey, count);
 
     const reply = count === 1 ? mc.replyFirst : mc.replySecond;
     if (!reply) return;
 
-    lastReplyAt.set(sender, now);
+    lastReplyAt.set(senderKey, now);
     logger.info('mc', `private message from ${sender} (#${count}): ${message}`);
     try {
       bot.chat(`/${mc.whisperCommand} ${sender} ${reply}`);
@@ -280,9 +284,10 @@ export function startMinecraftCore(config, logger, notifier = null) {
     }
 
     bot.once('spawn', () => {
+      if (stopped) return;
       spawned = true;
       kickedReason = null;
-      logger.info('mc', `spawned on ${mc.host}`);
+      logger.info('mc', `online: spawned on ${mc.host}`);
       notify('minecraftOnline', {
         title: 'Minecraft bot online',
         description: `**${bot.username}** joined \`${mc.host}\``,
@@ -375,11 +380,21 @@ export function startMinecraftCore(config, logger, notifier = null) {
     reconnectTimer = null;
     const current = bot;
     bot = null;
-    if (current) {
+    if (!current) return;
+    await new Promise((resolve) => {
+      const timer = setTimeout(finish, 1000);
+      function finish() {
+        clearTimeout(timer);
+        current.removeListener('end', finish);
+        resolve();
+      }
+      current.once('end', finish);
       try {
         current.quit();
-      } catch {}
-    }
+      } catch {
+        finish();
+      }
+    });
   }
 
   connect();

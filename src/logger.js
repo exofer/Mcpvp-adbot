@@ -1,5 +1,6 @@
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { createWriteStream, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { finished } from 'node:stream/promises';
 
 const LEVELS = { debug: 10, info: 20, warn: 30, error: 40 };
 const LABELS = { debug: 'DEBUG', info: 'INFO', warn: 'WARN', error: 'ERROR' };
@@ -42,13 +43,19 @@ export function createLogger(options = {}) {
         ? Boolean(process.stdout.isTTY)
         : Boolean(options.colors);
   const filePath = options.file ? String(options.file) : '';
-  let fileReady = Boolean(filePath);
-  let fileErrorLogged = false;
+  let fileStream;
+  let fileDone;
+  let fileEnabled = Boolean(filePath);
 
-  if (fileReady) {
+  if (fileEnabled) {
     try {
       mkdirSync(dirname(filePath), { recursive: true });
     } catch {}
+  }
+
+  function disableFileLogging(err) {
+    fileEnabled = false;
+    process.stderr.write(`[logger] file logging disabled: ${err.message}\n`);
   }
 
   function paint(code, text) {
@@ -69,19 +76,16 @@ export function createLogger(options = {}) {
     const stream = level === 'error' || level === 'warn' ? process.stderr : process.stdout;
     stream.write(`${streamLine}\n`);
 
-    if (fileReady) {
+    if (fileEnabled && !fileStream) {
       try {
-        appendFileSync(
-          filePath,
-          `${timeText ? `${timeText} ` : ''}${LABELS[level].padEnd(5)} ${scopeText} ${message}\n`,
-        );
+        fileStream = createWriteStream(filePath, { flags: 'a' });
+        fileDone = finished(fileStream, { cleanup: true }).catch(disableFileLogging);
       } catch (err) {
-        fileReady = false;
-        if (!fileErrorLogged) {
-          fileErrorLogged = true;
-          process.stderr.write(`[logger] file logging disabled: ${err.message}\n`);
-        }
+        disableFileLogging(err);
       }
+    }
+    if (fileEnabled && fileStream?.writable) {
+      fileStream.write(`${timeText ? `${timeText} ` : ''}${LABELS[level].padEnd(5)} ${scopeText} ${message}\n`);
     }
   }
 
@@ -90,6 +94,11 @@ export function createLogger(options = {}) {
     info: (scope, ...args) => write('info', scope, args),
     warn: (scope, ...args) => write('warn', scope, args),
     error: (scope, ...args) => write('error', scope, args),
+    async close() {
+      fileEnabled = false;
+      if (fileStream?.writable) fileStream.end();
+      await fileDone;
+    },
     child: (scope) => ({
       debug: (...args) => write('debug', scope, args),
       info: (...args) => write('info', scope, args),

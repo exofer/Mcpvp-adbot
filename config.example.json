@@ -61,10 +61,17 @@
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/",
       "apiKey": "YOUR_GEMINI_API_KEY",
       "model": "gemini-2.5-flash",
-      "systemPrompt": "You are a friendly person chatting with people on Discord. Keep replies short, casual and natural.",
+      "systemPrompt": [
+        "You are a friendly person chatting with people on Discord.",
+        "Keep replies short, casual and natural."
+      ],
+      "systemPromptFile": "",
       "maxTokens": 400,
       "temperature": 0.8,
       "historyLimit": 20,
+      "maxInputCharacters": 0,
+      "requestTimeoutSeconds": 0,
+      "maxConcurrentRequests": 0,
       "fallbackReply": "Sorry, I can't reply right now. Try again in a moment."
     }
   }

@@ -19,27 +19,54 @@ function isUsableUrl(url) {
 export function createNotifier(config = {}, logger) {
   const url = config.url ?? '';
   const events = config.events ?? {};
+  const pending = new Set();
+  const shutdown = new AbortController();
   let enabled = Boolean(config.enabled ?? true) && isUsableUrl(url);
 
   if ((config.enabled ?? true) && !enabled) {
     logger?.warn('webhook', 'notifications skipped: set webhook.url to a Discord webhook URL');
   }
 
-  async function send(payload) {
-    if (!enabled) return;
+  async function deliver(payload) {
     try {
       const res = await fetch(url, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout((config.timeoutSeconds ?? 10) * 1000),
+        signal: AbortSignal.any([
+          shutdown.signal,
+          AbortSignal.timeout(Math.ceil((config.timeoutSeconds ?? 10) * 1000)),
+        ]),
       });
       if (!res.ok) {
         const body = await res.text().catch(() => '');
-        logger?.warn('webhook', `delivery failed (${res.status}): ${truncate(body, 200)}`);
+        if (!shutdown.signal.aborted) {
+          logger?.warn('webhook', `delivery failed (${res.status}): ${truncate(body, 200)}`);
+        }
       }
     } catch (err) {
-      logger?.warn('webhook', `delivery error: ${err.message}`);
+      if (!shutdown.signal.aborted) logger?.warn('webhook', `delivery error: ${err.message}`);
+    }
+  }
+
+  function send(payload) {
+    if (!enabled) return Promise.resolve();
+    const request = deliver(payload).finally(() => pending.delete(request));
+    pending.add(request);
+    return request;
+  }
+
+  async function close(timeoutMs = 2000) {
+    enabled = false;
+    if (!pending.size) return;
+
+    let timer;
+    const deadline = new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); });
+    await Promise.race([Promise.allSettled(pending), deadline]);
+    clearTimeout(timer);
+    if (pending.size && !shutdown.signal.aborted) {
+      shutdown.abort();
+      logger?.warn('webhook', `shutdown deadline reached with ${pending.size} delivery attempt(s) in progress`);
     }
   }
 
@@ -75,6 +102,7 @@ export function createNotifier(config = {}, logger) {
   return {
     notify,
     send,
+    close,
     get enabled() {
       return enabled;
     },

@@ -1,0 +1,65 @@
+{
+  "logging": {
+    "level": "info",
+    "timestamps": true,
+    "colors": "auto",
+    "file": ""
+  },
+  "webhook": {
+    "enabled": true,
+    "url": "YOUR_DISCORD_WEBHOOK_URL",
+    "username": "MCPVP AdBot",
+    "avatarUrl": "",
+    "footer": "MCPVP AdBot",
+    "events": {
+      "minecraftOnline": true,
+      "minecraftOffline": true,
+      "minecraftAdSent": false,
+      "minecraftPrivateReply": true,
+      "discordOnline": true,
+      "discordFriendAccepted": true,
+      "discordDm": true,
+      "errors": true
+    }
+  },
+  "minecraft": {
+    "enabled": true,
+    "host": "mcpvp.club",
+    "port": 25565,
+    "username": "AdBot",
+    "auth": "offline",
+    "password": "",
+    "version": "",
+    "session": null,
+    "sessionFile": "",
+    "ssid": "",
+    "adMessage": "Join mcpvp.club for the best PvP action!",
+    "adIntervalSeconds": 120,
+    "adInitialDelaySeconds": 5,
+    "replyFirst": "Join mcpvp.club for great PvP!",
+    "replySecond": "I already told you once: join mcpvp.club for great PvP!",
+    "whisperCommand": "msg",
+    "replyCooldownSeconds": 3,
+    "antiAfkSeconds": 30,
+    "reconnectDelaySeconds": 10,
+    "privateMessagePatterns": []
+  },
+  "discord": {
+    "enabled": true,
+    "token": "YOUR_DISCORD_USER_TOKEN",
+    "acceptFriendRequests": true,
+    "friendGreeting": "Hey! Thanks for adding me. What's up?",
+    "respondToDms": true,
+    "ai": {
+      "provider": "google",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "apiKey": "YOUR_GEMINI_API_KEY",
+      "model": "gemini-2.5-flash",
+      "systemPrompt": "You are a friendly person chatting with people on Discord. Keep replies short, casual and natural.",
+      "maxTokens": 400,
+      "temperature": 0.8,
+      "historyLimit": 20,
+      "fallbackReply": "Sorry, I can't reply right now. Try again in a moment."
+    }
+  }
+}

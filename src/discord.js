@@ -1,5 +1,7 @@
 import selfbot from 'discord.js-selfbot-v13';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createAiClient } from './ai.js';
+import { readDiscordControl } from './discord-controls.js';
 
 const { Client, Constants } = selfbot;
 const { RelationshipTypes, ChannelTypes } = Constants;
@@ -24,6 +26,15 @@ function chunkMessage(text, limit) {
   return chunks;
 }
 
+function sameControl(first, second) {
+  return first.mode === second.mode && first.historyVersion === second.historyVersion;
+}
+
+function previewText(text) {
+  const characters = Array.from(text);
+  return characters.length > 120 ? `${characters.slice(0, 119).join('')}…` : text;
+}
+
 export function startDiscordCore(config, logger, notifier = null) {
   const dc = config.discord;
   const notify = (event, payload) => notifier?.notify?.(event, payload);
@@ -32,6 +43,12 @@ export function startDiscordCore(config, logger, notifier = null) {
 
   const histories = new Map();
   const userQueues = new Map();
+  const batches = new Map();
+  const shutdown = new AbortController();
+  const readControl = (userId) => readDiscordControl(dc.controlDirectory, userId);
+  const dmContent = config.webhook?.dmContent ?? 'full';
+  const minReplyDelay = dc.replyDelayMinMs ?? 0;
+  const maxReplyDelay = dc.replyDelayMaxMs ?? minReplyDelay;
 
   client.on('error', (err) => {
     logger.error('discord', `client error: ${err.message}`);
@@ -96,38 +113,60 @@ export function startDiscordCore(config, logger, notifier = null) {
     }
   });
 
-  async function handleMessage(message) {
-    const user = message.author;
-    const content = (message.content ?? '').trim();
-    if (!content) return;
+  async function handleMessage({ author: user, channel }, inputs) {
+    if (shutdown.signal.aborted) return;
+    const control = await readControl(user.id);
+    const saved = histories.get(user.id);
+    const history = saved?.version === control.historyVersion ? saved.messages : [];
+    if (saved && saved.messages !== history) histories.delete(user.id);
+
+    const received = await Promise.all(inputs.map((input) => input.control));
+    if (control.paused) return;
+    const messages = inputs.filter((_, index) => !received[index].paused && sameControl(received[index], control));
+    if (!messages.length) return;
+    const content = messages.map((message) => message.content).join('\n');
+
+    async function stillActive() {
+      if (shutdown.signal.aborted) return false;
+      const current = await readControl(user.id);
+      return !shutdown.signal.aborted && sameControl(control, current);
+    }
 
     logger.info('discord', `DM from ${user.username}: ${content.slice(0, 120)}`);
 
-    const history = histories.get(user.id) ?? [];
+    try {
+      await channel.sendTyping();
+    } catch {}
+    if (!(await stillActive())) return;
+
     let reply;
     let aiFailed = false;
     try {
-      try {
-        await message.channel.sendTyping();
-      } catch {}
       reply = await ai.chat(history, content);
     } catch (err) {
+      if (!(await stillActive())) return;
       logger.error('discord', `AI error for ${user.username}: ${err.message}`);
       reply = dc.ai.fallbackReply;
       aiFailed = true;
       notify('errors', {
         title: 'AI reply failed',
-        description: `${user.username}: ${err.message}`,
+        description: dmContent === 'full' ? `${user.username}: ${err.message}` : `AI request failed for ${user.username}.`,
         color: 'error',
       });
     }
-    if (!reply) return;
+    if (!reply || !(await stillActive())) return;
 
     const chunks = chunkMessage(reply, MAX_MESSAGE_LENGTH);
     const deliveredChunks = [];
-    for (const chunk of chunks) {
+    const initialDelay = minReplyDelay + Math.floor(Math.random() * (maxReplyDelay - minReplyDelay + 1));
+    if (initialDelay) await delay(initialDelay, undefined, { signal: shutdown.signal });
+    for (const [index, chunk] of chunks.entries()) {
+      if (index && dc.replyChunkDelayMs > 0) {
+        await delay(dc.replyChunkDelayMs, undefined, { signal: shutdown.signal });
+      }
+      if (!(await stillActive())) break;
       try {
-        await message.channel.send(chunk);
+        await channel.send(chunk);
         deliveredChunks.push(chunk);
       } catch (err) {
         logger.error('discord', `failed to send DM to ${user.username}: ${err.message}`);
@@ -137,37 +176,70 @@ export function startDiscordCore(config, logger, notifier = null) {
     const fullyDelivered = deliveredChunks.length === chunks.length;
     const deliveredReply = fullyDelivered ? reply : deliveredChunks.join('\n');
     const limit = Math.floor(dc.ai.historyLimit);
-    if (!aiFailed && deliveredChunks.length && limit >= 2) {
+    const current = await readControl(user.id);
+    if (!aiFailed && deliveredChunks.length && limit >= 2 && current.historyVersion === control.historyVersion) {
       history.push({ role: 'user', content }, { role: 'assistant', content: deliveredReply });
       while (history.length > limit) history.splice(0, 2);
-      histories.set(user.id, history);
+      histories.set(user.id, { version: control.historyVersion, messages: history });
     }
+    if (!deliveredChunks.length && (!sameControl(control, current) || shutdown.signal.aborted)) return;
+
+    const messageText = dmContent === 'preview' ? previewText(content) : content;
+    const replyText = dmContent === 'preview' ? previewText(deliveredReply) : deliveredReply;
 
     notify('discordDm', {
       title: 'Discord DM',
-      description: `**${user.username}**: ${content}`,
-      fields: [{ name: 'Reply', value: deliveredReply || 'No reply delivered.' }],
+      description: dmContent === 'metadata' ? `**${user.username}**` : `**${user.username}**: ${messageText}`,
+      fields: dmContent === 'metadata' ? [
+        { name: 'Messages received', value: String(messages.length), inline: true },
+        { name: 'Reply parts sent', value: String(deliveredChunks.length), inline: true },
+      ] : [{ name: 'Reply', value: replyText || 'No reply delivered.' }],
       color: aiFailed || !fullyDelivered ? 'warning' : 'info',
     });
   }
 
-  client.on('messageCreate', (message) => {
-    if (!dc.respondToDms) return;
-    if (!message.author || message.author.id === client.user?.id) return;
-    if (message.author.bot) return;
-    if (!isDm(message.channel)) return;
-    if (!(message.content ?? '').trim()) return;
-
+  function queueBatch(message, inputs) {
     const userId = message.author.id;
     const next = (userQueues.get(userId) ?? Promise.resolve())
-      .then(() => handleMessage(message))
+      .then(() => handleMessage(message, inputs))
       .catch((err) => {
-        logger.error('discord', `could not process DM from ${message.author.username}: ${err?.message ?? err}`);
+        if (!shutdown.signal.aborted) {
+          logger.error('discord', `could not process DM from ${message.author.username}: ${err?.message ?? err}`);
+        }
       })
       .finally(() => {
         if (userQueues.get(userId) === next) userQueues.delete(userId);
       });
     userQueues.set(userId, next);
+  }
+
+  client.on('messageCreate', (message) => {
+    if (!dc.respondToDms || shutdown.signal.aborted) return;
+    if (!message.author || message.author.id === client.user?.id) return;
+    if (message.author.bot || !isDm(message.channel)) return;
+    const content = (message.content ?? '').trim();
+    if (!content) return;
+
+    const userId = message.author.id;
+    const control = readControl(userId);
+    control.catch(() => {}); // The queued job handles read failures, including while a batch is forming.
+    const input = { content, control };
+    if (!(dc.dmBatchWindowMs > 0)) {
+      queueBatch(message, [input]);
+      return;
+    }
+
+    const existing = batches.get(userId);
+    if (existing) {
+      existing.inputs.push(input);
+      return;
+    }
+    const inputs = [input];
+    const timer = setTimeout(() => {
+      batches.delete(userId);
+      queueBatch(message, inputs);
+    }, dc.dmBatchWindowMs);
+    batches.set(userId, { inputs, timer });
   });
 
   client.once('ready', () => {
@@ -195,6 +267,9 @@ export function startDiscordCore(config, logger, notifier = null) {
   });
 
   async function stop() {
+    shutdown.abort();
+    for (const { timer } of batches.values()) clearTimeout(timer);
+    batches.clear();
     try {
       await client.destroy();
     } catch {}

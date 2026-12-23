@@ -74,6 +74,18 @@ function resolveAi() {
 
 const resolvedAi = resolveAi();
 
+export function isUnset(value) {
+  if (!value) return true;
+  const v = String(value).trim();
+  return !v || /^YOUR_/i.test(v) || /^sk-xxx/i.test(v) || v.toLowerCase() === 'changeme';
+}
+
+const dmContent = wh.dmContent ?? 'full';
+if (!['full', 'preview', 'metadata'].includes(dmContent)) {
+  throw new Error('webhook.dmContent must be full, preview, or metadata');
+}
+const replyDelayMinMs = Math.floor(num(dc.replyDelayMinMs, 700, 0, 60000));
+
 function resolveSystemPrompt() {
   const { systemPrompt, systemPromptFile } = ai;
 
@@ -113,6 +125,7 @@ export const config = {
     avatarUrl: wh.avatarUrl ?? '',
     footer: wh.footer ?? wh.username ?? 'MCPVP AdBot',
     timeoutSeconds: num(wh.timeoutSeconds, 10, 1),
+    dmContent,
     events: {
       minecraftOnline: true,
       minecraftOffline: true,
@@ -139,6 +152,8 @@ export const config = {
     sessionProfileUrl: process.env.MC_SESSION_PROFILE_URL ?? mc.sessionProfileUrl ?? DEFAULT_SESSION_PROFILE_URL,
     sessionProfileTimeoutSeconds: num(mc.sessionProfileTimeoutSeconds, 10, 1),
     adMessage: mc.adMessage ?? '',
+    adSchedule: mc.adSchedule,
+    adScheduleFile: mc.adScheduleFile ? resolve(dirname(configPath), mc.adScheduleFile) : '',
     adIntervalSeconds: num(mc.adIntervalSeconds, 120, 5),
     adInitialDelaySeconds: num(mc.adInitialDelaySeconds, 5, 0),
     replyFirst: mc.replyFirst ?? '',
@@ -158,6 +173,11 @@ export const config = {
     acceptFriendRequests: dc.acceptFriendRequests ?? true,
     friendGreeting: dc.friendGreeting ?? '',
     respondToDms: dc.respondToDms ?? true,
+    controlDirectory: resolve(dirname(configPath), dc.controlDirectory || '.discord-controls'),
+    dmBatchWindowMs: Math.floor(num(dc.dmBatchWindowMs, 0, 0, 60000)),
+    replyDelayMinMs,
+    replyDelayMaxMs: Math.floor(num(dc.replyDelayMaxMs, Math.max(replyDelayMinMs, 1600), replyDelayMinMs, 60000)),
+    replyChunkDelayMs: Math.floor(num(dc.replyChunkDelayMs, 500, 0, 60000)),
     ai: {
       provider: resolvedAi.provider,
       baseUrl: resolvedAi.baseUrl,

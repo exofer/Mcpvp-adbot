@@ -12,6 +12,7 @@
     "avatarUrl": "",
     "footer": "MCPVP AdBot",
     "timeoutSeconds": 10,
+    "dmContent": "full",
     "events": {
       "minecraftOnline": true,
       "minecraftOffline": true,
@@ -37,6 +38,8 @@
     "sessionProfileUrl": "https://api.minecraftservices.com/minecraft/profile",
     "sessionProfileTimeoutSeconds": 10,
     "adMessage": "Join mcpvp.club for the best PvP action!",
+    "adSchedule": null,
+    "adScheduleFile": "",
     "adIntervalSeconds": 120,
     "adInitialDelaySeconds": 5,
     "replyFirst": "Join mcpvp.club for great PvP!",
@@ -56,6 +59,11 @@
     "acceptFriendRequests": true,
     "friendGreeting": "Hey! Thanks for adding me. What's up?",
     "respondToDms": true,
+    "controlDirectory": ".discord-controls",
+    "dmBatchWindowMs": 0,
+    "replyDelayMinMs": 700,
+    "replyDelayMaxMs": 1600,
+    "replyChunkDelayMs": 500,
     "ai": {
       "provider": "google",
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai/",

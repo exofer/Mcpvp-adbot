@@ -1,6 +1,7 @@
 import mineflayer from 'mineflayer';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createAdRotation } from './ad-rotation.js';
 
 const DEFAULT_PATTERNS = [
   /^\s*(?:\[[^\]]*\]\s*)*([A-Za-z0-9_]{1,16})\s+whispers(?:\s+to\s+you)?\s*:\s*(.*)$/i,
@@ -90,6 +91,7 @@ function createSessionAuth(session) {
 
 export function startMinecraftCore(config, logger, notifier = null) {
   const mc = config.minecraft;
+  const ads = createAdRotation(mc, logger);
   const notify = (event, payload) => notifier?.notify?.(event, payload);
   const patterns = [
     ...(mc.useDefaultPrivatePatterns ? DEFAULT_PATTERNS : []),
@@ -107,8 +109,8 @@ export function startMinecraftCore(config, logger, notifier = null) {
   const recent = new Map();
 
   let bot = null;
-  let adInitialTimer = null;
   let adTimer = null;
+  let adAbort = null;
   let afkTimer = null;
   let reconnectTimer = null;
   let stopped = false;
@@ -207,23 +209,24 @@ export function startMinecraftCore(config, logger, notifier = null) {
   }
 
   function clearTimers() {
-    clearTimeout(adInitialTimer);
-    clearInterval(adTimer);
+    clearTimeout(adTimer);
+    adAbort?.abort();
     clearInterval(afkTimer);
-    adInitialTimer = null;
     adTimer = null;
+    adAbort = null;
     afkTimer = null;
   }
 
-  function sendAd() {
-    if (!bot) return;
+  async function sendAd(connection, signal) {
     try {
+      const message = await ads.nextMessage(undefined, signal);
+      if (!message || stopped || bot !== connection) return;
       logger.info('mc', 'sending ad message');
-      bot.chat(mc.adMessage);
+      connection.chat(message);
       notify('minecraftAdSent', {
         title: 'Minecraft ad sent',
         description: `Sent on \`${mc.host}\``,
-        fields: [{ name: 'Message', value: mc.adMessage }],
+        fields: [{ name: 'Message', value: message }],
         color: 'neutral',
       });
     } catch (err) {
@@ -232,11 +235,15 @@ export function startMinecraftCore(config, logger, notifier = null) {
   }
 
   function startLoops() {
-    if (mc.adMessage) {
-      adInitialTimer = setTimeout(() => {
-        sendAd();
-        adTimer = setInterval(sendAd, mc.adIntervalSeconds * 1000);
-      }, mc.adInitialDelaySeconds * 1000);
+    if (ads) {
+      const connection = bot;
+      const controller = new AbortController();
+      adAbort = controller;
+      async function tick() {
+        await sendAd(connection, controller.signal);
+        if (!stopped && bot === connection) adTimer = setTimeout(tick, mc.adIntervalSeconds * 1000);
+      }
+      adTimer = setTimeout(tick, mc.adInitialDelaySeconds * 1000);
     }
 
     if (mc.antiAfkSeconds > 0) {

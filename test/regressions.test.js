@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -7,14 +7,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import discord from 'discord.js-selfbot-v13';
 import mineflayer from 'mineflayer';
+import { createAdRotation } from '../src/ad-rotation.js';
 import { createAiClient } from '../src/ai.js';
+import { readDiscordControl, updateDiscordControl } from '../src/discord-controls.js';
 import { startDiscordCore } from '../src/discord.js';
 import { startMinecraftCore } from '../src/minecraft.js';
 import { createNotifier } from '../src/notify.js';
 
 const logger = { info() {}, warn() {}, error() {} };
+const runNode = promisify(execFile);
 
 async function mockAiEndpoint(t, respond = (res) => {
   res.setHeader('content-type', 'application/json');
@@ -291,4 +296,190 @@ test('AI requests wait for a concurrency slot and a timed-out call releases it',
   await timedOut;
   assert.equal(await next, 'reply');
   assert.deepEqual(requests.map(({ messages }) => messages.at(-1).content), ['first DM', 'second DM']);
+});
+
+test('the preview CLI reads the configured prompt and reports provider usage', { timeout: 15000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mcpvp-preview-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { requests, baseUrl } = await mockAiEndpoint(t, (res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{ message: { content: 'preview reply' } }],
+      usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 },
+    }));
+  });
+  await writeFile(join(directory, 'config.json'), JSON.stringify({ discord: { ai: { systemPromptFile: 'prompt.txt' } } }));
+  await writeFile(join(directory, 'prompt.txt'), 'custom\nsystem prompt');
+  const script = fileURLToPath(new URL('../src/preview.js', import.meta.url));
+  const { stdout, stderr } = await runNode(process.execPath, [script, 'sample DM'], {
+    cwd: directory,
+    env: { ...process.env, CONFIG_PATH: 'config.json', AI_PROVIDER: 'openai', AI_BASE_URL: baseUrl, AI_MODEL: 'preview-model' },
+    signal: t.signal,
+  });
+  assert.equal(stdout.trim(), 'preview reply');
+  assert.match(stderr, /Model: preview-model\nTokens: 12 input, 3 output, 15 total/);
+  assert.deepEqual(requests[0].messages, [
+    { role: 'system', content: 'custom\nsystem prompt' },
+    { role: 'user', content: 'sample DM' },
+  ]);
+});
+
+test('Discord batches rapid DMs, paces split replies, and omits their text from metadata webhooks', { timeout: 5000 }, async (t) => {
+  t.mock.method(discord.Client.prototype, 'login', async () => {});
+  let generatedAt;
+  const { requests, baseUrl } = await mockAiEndpoint(t, (res) => {
+    res.setHeader('content-type', 'application/json');
+    generatedAt = performance.now();
+    res.end(JSON.stringify({ choices: [{ message: { content: `${'a'.repeat(2000)}\nprivate reply` } }] }));
+  });
+  const notifications = new EventEmitter();
+  const core = startDiscordCore({
+    webhook: { dmContent: 'metadata' },
+    discord: {
+      respondToDms: true,
+      dmBatchWindowMs: 15,
+      replyDelayMinMs: 35,
+      replyDelayMaxMs: 35,
+      replyChunkDelayMs: 35,
+      ai: { baseUrl, systemPrompt: 'system', model: 'test-model', historyLimit: 20 },
+    },
+  }, logger, { notify(event, data) { notifications.emit(event, data); } });
+  t.after(() => core.stop());
+
+  const sendTimes = [];
+  const author = { id: '123', username: 'test-user' };
+  const channel = { type: 'DM', async sendTyping() {}, async send() { sendTimes.push(performance.now()); } };
+  const notified = once(notifications, 'discordDm', { signal: t.signal });
+  core.client.emit('messageCreate', { author, channel, content: 'first private DM' });
+  core.client.emit('messageCreate', { author, channel, content: 'second private DM' });
+
+  const [notice] = await notified;
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].messages.at(-1).content, 'first private DM\nsecond private DM');
+  assert.equal(sendTimes.length, 2);
+  assert.ok(sendTimes[0] - generatedAt >= 30);
+  assert.ok(sendTimes[1] - sendTimes[0] >= 30);
+  assert.equal(notice.description, '**test-user**');
+  assert.deepEqual(notice.fields.map(({ value }) => value), ['2', '2']);
+  assert.doesNotMatch(JSON.stringify(notice), /private DM|private reply/);
+});
+
+test('Discord controls suppress an in-flight reply and reset only the selected conversation', { timeout: 5000 }, async (t) => {
+  const controlDirectory = await mkdtemp(join(tmpdir(), 'mcpvp-controls-'));
+  t.after(() => rm(controlDirectory, { recursive: true, force: true }));
+  t.mock.method(discord.Client.prototype, 'login', async () => {});
+  const inFlight = Promise.withResolvers();
+  function complete(res) {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({ choices: [{ message: { content: 'reply' } }] }));
+  }
+  const { requests, baseUrl } = await mockAiEndpoint(t, (res, count) => {
+    if (count === 1) inFlight.resolve(res);
+    else complete(res);
+  });
+  const notifications = new EventEmitter();
+  const core = startDiscordCore({ discord: {
+    respondToDms: true,
+    controlDirectory,
+    ai: { baseUrl, systemPrompt: 'system', model: 'test-model', historyLimit: 20 },
+  } }, logger, { notify(event, data) { notifications.emit(event, data); } });
+  t.after(() => core.stop());
+  const delivered = [];
+  function emitDm(id, content) {
+    const author = { id, username: `user-${id}` };
+    const channel = { type: 'DM', async sendTyping() {}, async send() { delivered.push(content); } };
+    core.client.emit('messageCreate', { author, channel, content });
+  }
+  async function sendDm(id, content) {
+    const notified = once(notifications, 'discordDm', { signal: t.signal });
+    emitDm(id, content);
+    const [notice] = await notified;
+    assert.equal(notice.description, `**user-${id}**: ${content}`);
+  }
+
+  emitDm('123', 'interrupted DM');
+  const first = await inFlight.promise;
+  await updateDiscordControl(controlDirectory, 'pause', '123');
+  complete(first);
+  await sendDm('456', 'other user seed');
+  await updateDiscordControl(controlDirectory, 'resume', '123');
+  await sendDm('123', 'first exchange');
+  await updateDiscordControl(controlDirectory, 'clear', '123');
+  await sendDm('123', 'after clear');
+  await sendDm('456', 'other user follow-up');
+  assert.deepEqual(delivered, ['other user seed', 'first exchange', 'after clear', 'other user follow-up']);
+  assert.deepEqual(requests.at(-2).messages.map(({ content }) => content), ['system', 'after clear']);
+  assert.deepEqual(requests.at(-1).messages.map(({ content }) => content), ['system', 'other user seed', 'reply', 'other user follow-up']);
+});
+
+test('the Discord control CLI and bot share the configured state directory', { timeout: 15000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mcpvp-control-cli-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, 'custom.json'), JSON.stringify({ discord: { controlDirectory: 'controls' } }));
+  const script = fileURLToPath(new URL('../src/discord-control-cli.js', import.meta.url));
+  const options = { cwd: directory, env: { ...process.env, CONFIG_PATH: 'custom.json' }, signal: t.signal };
+  const readState = () => readDiscordControl(join(directory, 'controls'), '123');
+  await runNode(process.execPath, [script, 'pause', '123'], options);
+  assert.equal((await readState()).paused, true);
+  await runNode(process.execPath, [script, 'clear', '123'], options);
+  const cleared = await readState();
+  assert.equal(cleared.paused, true);
+  assert.ok(cleared.historyVersion);
+  await runNode(process.execPath, [script, 'resume', '123'], options);
+  const resumed = await readState();
+  assert.equal(resumed.paused, false);
+  assert.equal(resumed.historyVersion, cleared.historyVersion);
+});
+
+test('Minecraft ads rotate through overnight windows and reload live while retaining valid data on errors', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mcpvp-ads-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'ads.json');
+  const schedule = { messages: ['first', 'second'], timeZone: 'Australia/Adelaide', activeHours: [{ start: '22:00', end: '02:00' }] };
+  const warnings = [];
+  const rotation = createAdRotation({ adScheduleFile: file }, { warn(_scope, message) { warnings.push(message); } });
+  await writeFile(file, JSON.stringify(schedule));
+  const atLocalMidnight = new Date('2026-07-01T14:30:00Z');
+  const atLocalTwo = new Date('2026-07-01T16:30:00Z');
+  assert.equal(await rotation.nextMessage(atLocalTwo), null);
+  assert.equal(await rotation.nextMessage(atLocalMidnight), 'first');
+  assert.equal(await rotation.nextMessage(atLocalMidnight), 'second');
+  await writeFile(file, '{');
+  assert.equal(await rotation.nextMessage(atLocalMidnight), 'first');
+  assert.equal(await rotation.nextMessage(atLocalMidnight), 'second');
+  assert.equal(warnings.length, 1);
+  await writeFile(file, JSON.stringify({ ...schedule, messages: ['updated'], activeHours: [] }));
+  assert.equal(await rotation.nextMessage(atLocalTwo), 'updated');
+  await writeFile(file, JSON.stringify({ ...schedule, messages: [] }));
+  assert.equal(await rotation.nextMessage(atLocalMidnight), null);
+});
+
+test('the Minecraft ad loop picks up updated copy without reconnecting', { timeout: 5000 }, async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mcpvp-ads-loop-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'ads.json');
+  await writeFile(file, JSON.stringify({ messages: ['first ad'] }));
+  const sent = new EventEmitter();
+  const bot = Object.assign(new EventEmitter(), {
+    username: 'TestBot',
+    chat: (message) => sent.emit(message),
+    quit: () => bot.emit('end', 'test quit'),
+  });
+  const createBot = t.mock.method(mineflayer, 'createBot', () => bot);
+  const core = startMinecraftCore({ minecraft: {
+    username: 'TestBot',
+    privateMessagePatterns: [],
+    adScheduleFile: file,
+    adInitialDelaySeconds: 0,
+    adIntervalSeconds: 0.03,
+  } }, logger);
+  t.after(() => core.stop());
+  const first = once(sent, 'first ad', { signal: t.signal });
+  bot.emit('spawn');
+  await first;
+  const updated = once(sent, 'updated ad', { signal: t.signal });
+  await writeFile(file, JSON.stringify({ messages: ['updated ad'] }));
+  await updated;
+  assert.equal(createBot.mock.callCount(), 1);
+  await core.stop();
 });

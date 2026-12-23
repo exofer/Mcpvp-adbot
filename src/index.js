@@ -1,4 +1,4 @@
-import { config } from './config.js';
+import { config, isUnset } from './config.js';
 import { createLogger } from './logger.js';
 import { createNotifier } from './notify.js';
 import { startMinecraftCore } from './minecraft.js';
@@ -7,12 +7,6 @@ import { startDiscordCore } from './discord.js';
 const logger = createLogger(config.logging);
 const notifier = createNotifier(config.webhook, logger);
 const cores = [];
-
-function isUnset(value) {
-  if (!value) return true;
-  const v = String(value).trim();
-  return !v || /^YOUR_/i.test(v) || /^sk-xxx/i.test(v) || v.toLowerCase() === 'changeme';
-}
 
 if (config.minecraft.enabled) {
   try {

@@ -21,7 +21,7 @@ export function createAiClient(aiConfig) {
   let activeRequests = 0;
   const waitingRequests = [];
 
-  async function chat(history, userMessage) {
+  async function chatWithUsage(history, userMessage) {
     const { systemPrompt, maxInputCharacters } = aiConfig;
     const recentHistory = maxInputCharacters > 0
       ? trimHistory(history, maxInputCharacters - systemPrompt.length - userMessage.length)
@@ -53,7 +53,7 @@ export function createAiClient(aiConfig) {
 
       const text = completion.choices?.[0]?.message?.content?.trim();
       if (!text) throw new Error('AI returned an empty response');
-      return text;
+      return { text, usage: completion.usage };
     } finally {
       if (maxConcurrentRequests > 0) {
         const next = waitingRequests.shift();
@@ -63,5 +63,9 @@ export function createAiClient(aiConfig) {
     }
   }
 
-  return { chat };
+  async function chat(history, userMessage) {
+    return (await chatWithUsage(history, userMessage)).text;
+  }
+
+  return { chat, chatWithUsage };
 }
